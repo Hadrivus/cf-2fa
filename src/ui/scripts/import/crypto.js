@@ -89,7 +89,7 @@ export function getTOTPAuthDecryptCode() {
       // 获取第一个 key（它是一个嵌套的 JSON 数组字符串）
       const keys = Object.keys(jsonData);
       if (keys.length === 0) {
-        throw new Error('解密后数据为空');
+        throw new Error(t('transferDecryptedEmpty'));
       }
 
       const entriesJson = keys[0];
@@ -154,35 +154,35 @@ export function getTOTPAuthDecryptCode() {
       const password = passwordInput ? passwordInput.value : '';
 
       if (!password) {
-        showCenterToast('❌', '请输入解密密码');
+        showCenterToast('❌', t('transferDecryptPassword'));
         return;
       }
 
       if (!totpAuthBackupData) {
-        showCenterToast('❌', '未找到 TOTP Authenticator 备份数据');
+        showCenterToast('❌', t('transferTOTPNoBackup'));
         return;
       }
 
       try {
-        showCenterToast('⏳', '正在解密...');
+        showCenterToast('⏳', t('transferDecrypting'));
 
         const otpauthUrls = await decryptTOTPAuthenticatorBackup(totpAuthBackupData, password);
 
         if (otpauthUrls.length === 0) {
-          showCenterToast('⚠️', '解密成功但未找到有效密钥');
+          showCenterToast('⚠️', t('transferDecryptedNoKeys'));
           return;
         }
 
         document.getElementById('importText').value = otpauthUrls.join('\n');
         previewImport();
 
-        showCenterToast('✅', '解密成功，共 ' + otpauthUrls.length + ' 条');
+        showCenterToast('✅', t('transferDecrypted', { count: otpauthUrls.length }));
       } catch (error) {
         console.error('TOTP Authenticator 解密失败:', error);
         if (error.message && error.message.includes('decrypt')) {
-          showCenterToast('❌', '解密失败：密码错误');
+          showCenterToast('❌', t('transferWrongPassword'));
         } else {
-          showCenterToast('❌', '解密失败：' + (error.message || '未知错误'));
+          showCenterToast('❌', t('transferDecryptFailed') + (error.message || t('transferUnknownError')));
         }
       }
     }
@@ -217,12 +217,49 @@ export function getFreeOTPDecryptCode() {
       };
 
       try {
-        const tokenMetaRegex = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-token[^{]*({[^}]+})/gi;
+        function extractBalancedJsonObject(text, startIndex) {
+          if (startIndex < 0 || text[startIndex] !== '{') return null;
+          let depth = 0;
+          let inString = false;
+          let escape = false;
+          for (let i = startIndex; i < text.length; i++) {
+            const char = text[i];
+            if (escape) {
+              escape = false;
+              continue;
+            }
+            if (char === '\\') {
+              escape = true;
+              continue;
+            }
+            if (char === '"') {
+              inString = !inString;
+            }
+            if (!inString) {
+              if (char === '{') depth++;
+              if (char === '}') {
+                depth--;
+                if (depth === 0) {
+                  return text.slice(startIndex, i + 1);
+                }
+              }
+            }
+          }
+          return null;
+        }
+
+        const tokenMetaRegex = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-token/gi;
         let match;
         while ((match = tokenMetaRegex.exec(content)) !== null) {
           const uuid = match[1];
+          const braceStart = content.indexOf('{', match.index + match[0].length);
+          if (braceStart === -1 || braceStart - (match.index + match[0].length) > 100) {
+            continue;
+          }
+          const jsonStr = extractBalancedJsonObject(content, braceStart);
+          if (!jsonStr) continue;
           try {
-            const meta = JSON.parse(match[2]);
+            const meta = JSON.parse(jsonStr);
             result.tokenMeta[uuid] = meta;
           } catch (error) {
             // 解析失败时静默跳过该条目
@@ -526,7 +563,7 @@ export function getFreeOTPDecryptCode() {
       const normalizedAadCandidates = normalizeFreeOTPAadCandidates(aadCandidates);
 
       if (iv.length === 0) {
-        throw new Error('FreeOTP GCM 参数中缺少 IV');
+        throw new Error(t('transferFreeOTPMissingIV'));
       }
 
       let lastError = null;
@@ -554,7 +591,7 @@ export function getFreeOTPDecryptCode() {
         }
       }
 
-      throw lastError || new Error('FreeOTP GCM 解密失败');
+      throw lastError || new Error(t('transferFreeOTPGCMFailed'));
     }
 
     /**
@@ -565,13 +602,13 @@ export function getFreeOTPDecryptCode() {
      */
     async function decryptFreeOTPBackup(backupData, password) {
       if (!backupData || !backupData.masterKey) {
-        throw new Error('未找到 masterKey 数据');
+        throw new Error(t('transferMasterKeyMissing'));
       }
 
       const masterKeyData = backupData.masterKey;
       const encryptedMasterKey = masterKeyData.mEncryptedKey;
       if (!encryptedMasterKey) {
-        throw new Error('备份数据中缺少加密的 masterKey');
+        throw new Error(t('transferEncryptedMasterMissing'));
       }
 
       const salt = normalizeFreeOTPByteArray(masterKeyData.mSalt);
@@ -621,7 +658,7 @@ export function getFreeOTPDecryptCode() {
       }
 
       if (!decryptedMasterKeyBuffer) {
-        throw lastMasterKeyError || new Error('FreeOTP masterKey 解密失败');
+        throw lastMasterKeyError || new Error(t('transferMasterKeyFailed'));
       }
 
       const masterKey = await crypto.subtle.importKey(
@@ -673,12 +710,13 @@ export function getFreeOTPDecryptCode() {
           const params = new URLSearchParams();
           params.set('secret', secret);
           if (issuer) params.set('issuer', issuer);
-          if (meta.digits && meta.digits !== 6) params.set('digits', meta.digits);
+          const resolvedDigits = meta.digits || (type === 'steam' ? 5 : 6);
+          if (resolvedDigits !== 6) params.set('digits', resolvedDigits);
           if (meta.period && meta.period !== 30) params.set('period', meta.period);
           if (meta.algo && meta.algo !== 'SHA1') params.set('algorithm', meta.algo);
           if (type === 'hotp' && meta.counter != null) params.set('counter', meta.counter);
 
-          const protocol = type === 'hotp' ? 'hotp' : 'totp';
+          const protocol = type === 'hotp' ? 'hotp' : type === 'steam' ? 'steam' : 'totp';
           otpauthUrls.push('otpauth://' + protocol + '/' + label + '?' + params.toString());
         } catch (error) {
           console.warn('FreeOTP token 解密失败，已跳过:', uuid, error);
@@ -696,39 +734,288 @@ export function getFreeOTPDecryptCode() {
       const password = passwordInput ? passwordInput.value : '';
 
       if (!password) {
-        showCenterToast('❌', '请输入解密密码');
+        showCenterToast('❌', t('transferDecryptPassword'));
         return;
       }
 
       if (!freeotpBackupData) {
-        showCenterToast('❌', '未找到 FreeOTP 备份数据');
+        showCenterToast('❌', t('transferFreeOTPNoBackup'));
         return;
       }
 
       try {
-        showCenterToast('⏳', '正在解密...');
+        showCenterToast('⏳', t('transferDecrypting'));
 
         const otpauthUrls = await decryptFreeOTPBackup(freeotpBackupData, password);
 
         if (otpauthUrls.length === 0) {
-          showCenterToast('⚠️', '解密成功但未找到有效密钥');
+          showCenterToast('⚠️', t('transferDecryptedNoKeys'));
           return;
         }
 
         document.getElementById('importText').value = otpauthUrls.join('\n');
         previewImport();
 
-        showCenterToast('✅', '解密成功，共 ' + otpauthUrls.length + ' 条');
+        showCenterToast('✅', t('transferDecrypted', { count: otpauthUrls.length }));
       } catch (error) {
         console.error('FreeOTP 解密失败:', error);
         if (error.name === 'OperationError') {
-          showCenterToast('❌', '解密失败：密码错误或备份格式不兼容');
+          showCenterToast('❌', t('transferWrongPasswordOrFormat'));
         } else if (error.message && error.message.includes('decrypt')) {
-          showCenterToast('❌', '解密失败：密码错误');
+          showCenterToast('❌', t('transferWrongPassword'));
         } else {
-          showCenterToast('❌', '解密失败：' + (error.message || '未知错误'));
+          showCenterToast('❌', t('transferDecryptFailed') + (error.message || t('transferUnknownError')));
         }
       }
+    }
+`;
+}
+
+/**
+ * 获取 2FA 原生加密导出（支持所有导出格式及兼容旧版 2fa-encrypted-json）解密代码
+ * @returns {string} JavaScript 代码
+ */
+export function getEncryptedJsonDecryptCode() {
+	return String.raw`
+    // ========== 2FA 加密导出解密 ==========
+
+    const ENCRYPTED_IMPORT_MIN_ITERATIONS = 10000;
+    const ENCRYPTED_IMPORT_MAX_ITERATIONS = 2000000;
+
+    function isEncryptedAppExport(data) {
+      return !!(
+        data &&
+        typeof data === 'object' &&
+        !Array.isArray(data) &&
+        (data.format === '2fa-encrypted-export' || data.format === '2fa-encrypted-json') &&
+        data.encrypted === true &&
+        data.kdf &&
+        typeof data.kdf === 'object' &&
+        data.cipher &&
+        typeof data.cipher === 'object' &&
+        typeof data.ciphertext === 'string'
+      );
+    }
+
+    // 向后兼容别名
+    function isEncryptedAppJson(data) {
+      return isEncryptedAppExport(data);
+    }
+
+    function isEncryptedAegisJson(data) {
+      return !!(
+        data &&
+        typeof data === 'object' &&
+        !Array.isArray(data) &&
+        data.header &&
+        Array.isArray(data.header.slots) &&
+        data.header.slots.length > 0 &&
+        typeof data.db === 'string'
+      );
+    }
+
+    function sanitizeDecryptedExportFilename(rawName, payloadFormat) {
+      const extMap = {
+        txt: '.txt',
+        json: '.json',
+        csv: '.csv',
+        html: '.html',
+        '2fas': '.2fas',
+        aegis: '.json',
+        'aegis-txt': '.txt',
+        andotp: '.json',
+        authpro: '.authpro',
+        'authenticator-txt': '.txt',
+        'bitwarden-auth-csv': '.csv',
+        'bitwarden-auth-json': '.json',
+        'ente-auth': '.txt',
+        'freeotp-plus': '.json',
+        'freeotp-txt': '.txt',
+        lastpass: '.json',
+        proton: '.json',
+        winauth: '.txt'
+      };
+      const fallbackExt = extMap[String(payloadFormat || '').toLowerCase()] || '.txt';
+      const fallbackName = '2FA-secrets-decrypted' + fallbackExt;
+      if (typeof rawName !== 'string') return fallbackName;
+
+      const base = rawName.split(/[\\/]/).pop() || '';
+      const cleaned = base
+        .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '')
+        .trim()
+        .replace(/^\.+/, '')
+        .trim();
+      return cleaned || fallbackName;
+    }
+
+    function decodeEncryptedExportBase64(value) {
+      if (typeof value !== 'string') {
+        throw new Error(t('transferEncryptedExportInvalid'));
+      }
+      const cleaned = value.trim().replace(/\s+/g, '');
+      if (!cleaned || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+        throw new Error(t('transferEncryptedExportInvalid'));
+      }
+      const binary = atob(cleaned);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    }
+
+    function validateEncryptedAppExportEnvelope(envelope) {
+      if (!isEncryptedAppExport(envelope)) {
+        throw new Error(t('transferEncryptedExportInvalid'));
+      }
+
+      if (envelope.version !== 1) {
+        throw new Error(t('transferEncryptedExportUnsupportedVersion'));
+      }
+
+      const kdf = envelope.kdf;
+      const cipher = envelope.cipher;
+      if (
+        kdf.name !== 'PBKDF2' ||
+        kdf.hash !== 'SHA-256' ||
+        !Number.isInteger(kdf.iterations) ||
+        kdf.iterations < ENCRYPTED_IMPORT_MIN_ITERATIONS ||
+        kdf.iterations > ENCRYPTED_IMPORT_MAX_ITERATIONS ||
+        cipher.name !== 'AES-GCM'
+      ) {
+        throw new Error(t('transferEncryptedExportInvalid'));
+      }
+
+      const salt = decodeEncryptedExportBase64(kdf.salt);
+      const iv = decodeEncryptedExportBase64(cipher.iv);
+      const ciphertext = decodeEncryptedExportBase64(envelope.ciphertext);
+
+      if (salt.length < 8 || salt.length > 64 || iv.length !== 12 || ciphertext.length < 16) {
+        throw new Error(t('transferEncryptedExportInvalid'));
+      }
+
+      return {
+        iterations: kdf.iterations,
+        salt: salt,
+        iv: iv,
+        ciphertext: ciphertext
+      };
+    }
+
+    function validateEncryptedAppJsonEnvelope(envelope) {
+      return validateEncryptedAppExportEnvelope(envelope);
+    }
+
+    async function decryptEncryptedAppExport(envelope, password) {
+      const { iterations, salt, iv, ciphertext } = validateEncryptedAppExportEnvelope(envelope);
+
+      const encoder = new TextEncoder();
+      const baseKey = await crypto.subtle.importKey(
+        'raw',
+        encoder.encode(password),
+        'PBKDF2',
+        false,
+        ['deriveKey']
+      );
+
+      const aesKey = await crypto.subtle.deriveKey(
+        {
+          name: 'PBKDF2',
+          salt: salt,
+          iterations: iterations,
+          hash: 'SHA-256'
+        },
+        baseKey,
+        {
+          name: 'AES-GCM',
+          length: 256
+        },
+        false,
+        ['decrypt']
+      );
+
+      const decryptParams = {
+        name: 'AES-GCM',
+        iv: iv
+      };
+      if (envelope.format === '2fa-encrypted-export') {
+        decryptParams.additionalData = encoder.encode(
+          JSON.stringify([
+            String(envelope.format),
+            Number(envelope.version),
+            String(envelope.payloadFormat || 'unknown'),
+            String(envelope.payloadFilename || '2FA-secrets.txt'),
+            String(envelope.payloadMimeType || 'text/plain;charset=utf-8')
+          ])
+        );
+      }
+
+      const decryptedBuffer = await crypto.subtle.decrypt(
+        decryptParams,
+        aesKey,
+        ciphertext
+      );
+
+      const decryptedText = new TextDecoder('utf-8', { ignoreBOM: true }).decode(decryptedBuffer);
+      const trimmed = decryptedText.replace(/^\uFEFF/, '').trim();
+      if (!trimmed) {
+        throw new Error(t('transferEncryptedExportInvalid'));
+      }
+
+      if (envelope.format === '2fa-encrypted-json') {
+        let payload;
+        try {
+          payload = JSON.parse(trimmed);
+        } catch {
+          throw new Error(t('transferEncryptedExportInvalid'));
+        }
+        if (!payload || typeof payload !== 'object' || !Array.isArray(payload.secrets)) {
+          throw new Error(t('transferEncryptedExportInvalid'));
+        }
+        return {
+          envelopeFormat: '2fa-encrypted-json',
+          payloadFormat: 'json',
+          payloadFilename: sanitizeDecryptedExportFilename(envelope.payloadFilename, 'json'),
+          payloadMimeType: 'application/json;charset=utf-8',
+          text: decryptedText,
+          jsonPayload: payload
+        };
+      }
+
+      // 防嵌套加密套娃
+      if (trimmed.startsWith('{')) {
+        try {
+          const maybeNested = JSON.parse(trimmed);
+          if (isEncryptedAppExport(maybeNested)) {
+            throw new Error(t('transferEncryptedExportInvalid'));
+          }
+        } catch (nestedErr) {
+          if (nestedErr && nestedErr.message === t('transferEncryptedExportInvalid')) {
+            throw nestedErr;
+          }
+        }
+      }
+
+      const payloadFormat = typeof envelope.payloadFormat === 'string' && envelope.payloadFormat.trim()
+        ? envelope.payloadFormat.trim()
+        : 'txt';
+      const payloadMimeType = typeof envelope.payloadMimeType === 'string' && envelope.payloadMimeType.trim()
+        ? envelope.payloadMimeType.trim()
+        : 'text/plain;charset=utf-8';
+
+      return {
+        envelopeFormat: '2fa-encrypted-export',
+        payloadFormat: payloadFormat,
+        payloadFilename: sanitizeDecryptedExportFilename(envelope.payloadFilename, payloadFormat),
+        payloadMimeType: payloadMimeType,
+        text: decryptedText,
+        jsonPayload: null
+      };
+    }
+
+    async function decryptEncryptedAppJson(envelope, password) {
+      const result = await decryptEncryptedAppExport(envelope, password);
+      return result.jsonPayload || result;
     }
 `;
 }

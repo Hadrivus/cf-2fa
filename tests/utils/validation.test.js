@@ -3,11 +3,14 @@
  * 测试 Base32 验证、OTP 参数验证、密钥数据验证
  */
 
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import {
   validateBase32,
   validateSecretData,
   validateOTPParams,
+  addSecretSchema,
+  createEditSecretSchema,
+  updateSecretSchema,
   createSecretObject,
   sortSecretsByName,
   checkDuplicateSecret
@@ -45,23 +48,11 @@ describe('Validation Utils', () => {
         'INVALID8',        // 包含 8
         'INVALID9',        // 包含 9
         'invalid@#$',      // 特殊字符
-        'JBSWY3DP EHPK3P', // 空格（测试会清理）
-        'hello world',     // 小写和空格
       ];
 
       invalidSecrets.forEach(secret => {
-        const result = validateBase32(secret);
-        // 注意：空格会被清理，所以 'JBSWY3DP EHPK3P' 实际上有效
-        if (!secret.match(/[089]/)) {
-          // 不包含 0、8、9 的可能仍然有效
-        }
+        expect(validateBase32(secret).valid).toBe(false);
       });
-
-      // 明确测试包含数字 0, 1, 8, 9 的情况
-      expect(validateBase32('INVALID0').valid).toBe(false);
-      expect(validateBase32('INVALID1').valid).toBe(false);
-      expect(validateBase32('INVALID8').valid).toBe(false);
-      expect(validateBase32('INVALID9').valid).toBe(false);
     });
 
     it('应该拒绝过短的密钥', () => {
@@ -335,12 +326,18 @@ describe('Validation Utils', () => {
     });
 
     it('应该接受有效的 HOTP 计数器', () => {
-      const validCounters = [0, 1, 10, 100, 1000];
+      const validCounters = [0, 1, 10, 100, 1000, Number.MAX_SAFE_INTEGER];
 
       validCounters.forEach(counter => {
         const result = validateOTPParams({ type: 'HOTP', counter });
         expect(result.valid).toBe(true);
       });
+    });
+
+    it('应该拒绝超出安全整数范围的 HOTP 计数器', () => {
+      const result = validateOTPParams({ type: 'HOTP', counter: Number.MAX_SAFE_INTEGER + 1 });
+      expect(result.valid).toBe(false);
+      expect(result.error).toContain('安全整数');
     });
 
     it('应该在 TOTP 模式下忽略周期验证以外的参数', () => {
@@ -351,6 +348,90 @@ describe('Validation Utils', () => {
         counter: 999 // 应该被忽略
       });
       expect(result.valid).toBe(true);
+    });
+
+    it('应该接受固定为5位、30秒、SHA1 的 Steam 参数', () => {
+      const result = validateOTPParams({ type: 'STEAM', digits: 5, period: 30, algorithm: 'SHA1' });
+      expect(result.valid).toBe(true);
+    });
+
+    it('应该拒绝不符合 Steam 固定参数的配置', () => {
+      expect(validateOTPParams({ type: 'STEAM', digits: 6, period: 30 }).error).toContain('固定为5位');
+      expect(validateOTPParams({ type: 'STEAM', digits: 5, period: 60 }).error).toContain('固定为30秒');
+      expect(validateOTPParams({ type: 'STEAM', digits: 5, period: 30, algorithm: 'SHA256' }).error).toContain('SHA1');
+    });
+  });
+
+  describe('addSecretSchema STEAM', () => {
+    it('应该将省略的位数默认成5位', () => {
+      const result = addSecretSchema.validate({ name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'STEAM' });
+      expect(result.valid).toBe(true);
+      expect(result.data.type).toBe('STEAM');
+      expect(result.data.digits).toBe(5);
+      expect(result.data.period).toBe(30);
+      expect(result.data.algorithm).toBe('SHA1');
+    });
+
+    it('应该拒绝不符合 Steam 固定参数的记录', () => {
+      const badDigits = addSecretSchema.validate({ name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'STEAM', digits: 6 });
+      expect(badDigits.valid).toBe(false);
+      expect(badDigits.errors).toContain('Steam 验证码固定为5位字符');
+
+      const badPeriod = addSecretSchema.validate({ name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'STEAM', period: 60 });
+      expect(badPeriod.valid).toBe(false);
+      expect(badPeriod.errors).toContain('Steam 验证码的刷新周期固定为30秒');
+
+      const badAlgorithm = addSecretSchema.validate({ name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'STEAM', algorithm: 'SHA256' });
+      expect(badAlgorithm.valid).toBe(false);
+      expect(badAlgorithm.errors).toContain('Steam 验证码固定使用SHA1算法');
+    });
+
+    it('编辑记录时支持 TOTP 与 STEAM 互相切换而不沿用不兼容参数', () => {
+      const totpRecord = { id: '1', name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'TOTP', digits: 8, period: 60, algorithm: 'SHA256' };
+      const toSteam = createEditSecretSchema(totpRecord).validate({ name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'STEAM' });
+      expect(toSteam.valid).toBe(true);
+      expect(toSteam.data).toMatchObject({ type: 'STEAM', digits: 5, period: 30, algorithm: 'SHA1' });
+
+      const steamRecord = { id: '1', name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'STEAM', digits: 5, period: 30, algorithm: 'SHA1' };
+      const toTotp = createEditSecretSchema(steamRecord).validate({ name: 'Steam', secret: 'JBSWY3DPEHPK3PXP', type: 'TOTP' });
+      expect(toTotp.valid).toBe(true);
+      expect(toTotp.data).toMatchObject({ type: 'TOTP', digits: 6, period: 30, algorithm: 'SHA1' });
+    });
+  });
+
+  describe('required service names at API write boundaries', () => {
+    it.each(['', '   ', '\t\n', '\u3000\u00a0'])('rejects a blank name %j in both add and update requests', (name) => {
+      for (const schema of [addSecretSchema, updateSecretSchema]) {
+        const result = schema.validate({ id: 'existing', name, secret: 'JBSWY3DPEHPK3PXP' });
+        expect(result.valid).toBe(false);
+        expect(result.errors).toContain('服务名称不能为空');
+      }
+    });
+
+    it('keeps normalizing surrounding whitespace in a usable name', () => {
+      const result = addSecretSchema.validate({ name: '\t GitHub \u3000', secret: 'JBSWY3DPEHPK3PXP' });
+      expect(result.valid).toBe(true);
+      expect(result.data.name).toBe('GitHub');
+    });
+  });
+
+  describe('addSecretSchema HOTP counter', () => {
+    const baseSecret = {
+      name: 'Hardware Token',
+      secret: 'JBSWY3DPEHPK3PXP',
+      type: 'HOTP'
+    };
+
+    it('应该接受最大安全整数', () => {
+      const result = addSecretSchema.validate({ ...baseSecret, counter: Number.MAX_SAFE_INTEGER });
+      expect(result.valid).toBe(true);
+      expect(result.data.counter).toBe(Number.MAX_SAFE_INTEGER);
+    });
+
+    it.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])('应该拒绝无效或不安全的计数器 %s', (counter) => {
+      const result = addSecretSchema.validate({ ...baseSecret, counter });
+      expect(result.valid).toBe(false);
+      expect(result.errors.join('; ')).toContain('安全整数');
     });
   });
 
@@ -372,6 +453,7 @@ describe('Validation Utils', () => {
       expect(secretObj.digits).toBe(6);
       expect(secretObj.period).toBe(30);
       expect(secretObj.algorithm).toBe('SHA1');
+      expect(secretObj).not.toHaveProperty('createdAt');
     });
 
     it('应该生成唯一的 UUID', () => {
